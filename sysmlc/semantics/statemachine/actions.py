@@ -3,6 +3,7 @@ from __future__ import annotations
 import syside
 
 from sysmlc.errors import UnsupportedConstructError
+from sysmlc.semantics.multiplicity import require_single_occurrence
 
 
 def inline_actions(
@@ -90,13 +91,13 @@ def _ordered_actions(
     successors: dict[syside.Feature, syside.Feature] = {}
     predecessors: dict[syside.Feature, syside.Feature] = {}
     for statement in statements:
-        _require_single_occurrence(statement)
+        require_single_occurrence(statement)
     for succession in successions:
-        _require_single_occurrence(succession)
+        require_single_occurrence(succession)
         for end in succession.connector_ends.collect():
-            _require_single_occurrence(end)
+            require_single_occurrence(end)
             if end.owned_cross_feature is not None:
-                _require_single_occurrence(end.owned_cross_feature)
+                require_single_occurrence(end.owned_cross_feature)
         source = succession.source_feature
         targets = succession.target_features.collect()
         if source is None or len(targets) != 1:
@@ -159,32 +160,6 @@ def _is_boundary(feature: syside.Feature, name: str) -> bool:
     return feature.is_library_element and feature.matches_qualified_name(
         ["Actions", "Action", name]
     )
-
-
-def _require_single_occurrence(feature: syside.Feature) -> None:
-    """Reject an explicit multiplicity other than one occurrence."""
-    multiplicity = feature.declared_multiplicity
-    if multiplicity is None:
-        return
-    upper = multiplicity.upper_bound
-    lower = multiplicity.lower_bound or upper
-    for bound in (lower, upper):
-        if bound is not None:
-            value, report = syside.Compiler().evaluate(bound)
-            if (
-                type(value) is int
-                and value == 1
-                and not report.fatal
-                and not any(
-                    diagnostic.severity == syside.DiagnosticSeverity.Error
-                    for diagnostic in report.diagnostics
-                )
-            ):
-                continue
-        raise UnsupportedConstructError(
-            "explicit action-sequence multiplicity must evaluate to [1].",
-            node=feature,
-        )
 
 
 def require_inline_one_shot(do_action: syside.ActionUsage) -> None:
