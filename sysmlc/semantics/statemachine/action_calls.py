@@ -58,7 +58,7 @@ class Write:
     """Assign a local or caller feature at one point in an action."""
 
     target: Local | syside.Feature
-    value: Local | syside.Expression
+    value: Local | syside.Expression | syside.CalculationUsage
 
 
 @dataclass(frozen=True)
@@ -386,6 +386,20 @@ class _Expansion:
 
     def leaf(self, stmt: syside.ActionUsage, scope: dict[Path, Local]) -> None:
         require_single_occurrence(stmt)
+        if isinstance(stmt, syside.CalculationUsage):
+            result = stmt.result
+            if result is None:
+                raise UnsupportedConstructError(
+                    "an ordered calculation needs a result parameter", node=stmt
+                )
+            _require_scalar(result)
+            local = Local(
+                f"{self.prefix}{self.next_local_index}", result, result
+            )
+            self.next_local_index += 1
+            self.emit(Write(local, stmt), scope)
+            scope[(stmt, result)] = local
+            return
         if (
             isinstance(stmt, syside.AssignmentActionUsage)
             and stmt.referent is not None

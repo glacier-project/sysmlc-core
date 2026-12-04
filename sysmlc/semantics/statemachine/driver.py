@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import syside
 
+from sysmlc.semantics import calculations
 from sysmlc.semantics.statemachine import (
     attributes,
     bindings,
@@ -53,12 +54,15 @@ class StateMachineDriver:
         builder: TargetBuilder,
         *,
         strict_signals: bool = False,
+        materialize_values: bool = True,
     ) -> object:
         """Drive ``builder`` to assemble the artifact for ``state_def_qn``.
 
         Args:
             state_def_qn: Qualified name of the SysML ``state def`` to walk.
             builder: The backend collaborator that assembles the artifact.
+            materialize_values: Bind attributes and evaluate timer constants. Signal and
+                state-path collectors only need the structure of the machine.
             strict_signals: Reject unresolved, untyped or value-bound signal
                 accepts instead of using legacy classification.
 
@@ -75,7 +79,8 @@ class StateMachineDriver:
         set_compiler_context = getattr(builder, "set_compiler_context", None)
         if set_compiler_context is not None:
             set_compiler_context(self._compiler, self._stdlib)
-        self._bind_attributes(state_def, builder)
+        if materialize_values:
+            self._bind_attributes(state_def, builder)
         self._bind_constraints(state_def, builder)
         assert state_def.name is not None
         self._walk_states(state_def, state_def, state_def.name, None, builder)
@@ -85,6 +90,7 @@ class StateMachineDriver:
             builder,
             transitions.declaration_order(state_def),
             strict_signals,
+            materialize_values,
         )
         return builder.result()
 
@@ -92,7 +98,11 @@ class StateMachineDriver:
         self, state_def: syside.StateDefinition, builder: TargetBuilder
     ) -> None:
         bindings.require_no_inherited_bindings(state_def)
-        for scope, attr in attributes.iter_scope_attributes(state_def):
+        external = getattr(builder, "external_calculations", None)
+        activated: set[syside.Element] = set()
+        for scope, attr in attributes.iter_scope_attributes(
+            state_def, external_calculations=external, activated=activated
+        ):
             assert attr.name is not None
             scope_path = (
                 ""
@@ -115,13 +125,26 @@ class StateMachineDriver:
                 else None
             )
             type_name = type_def.name if type_def is not None else None
+            value = attributes.bind_value(
+                attr,
+                self._compiler,
+                self._stdlib,
+                external_calculations=external,
+            )
+            if (
+                external is not None
+                and isinstance(value, syside.Expression)
+                and calculations.needs_activation(
+                    calculations.dependencies(value, external), activated
+                )
+            ):
+                activated.add(attr)
             builder.bind_attribute(
                 AttributeBinding(
                     scope=scope_path,
                     name=attr.name,
-                    value=attributes.bind_value(
-                        attr, self._compiler, self._stdlib
-                    ),
+                    value=value,
+                    initialize_on_activation=attr in activated,
                     direction=attributes.direction_of(attr),
                     type_name=type_name,
                     type_definition=type_def,
@@ -209,6 +232,7 @@ class StateMachineDriver:
         builder: TargetBuilder,
         declaration_order: dict[syside.TransitionUsage, int],
         strict_signals: bool,
+        materialize_values: bool,
     ) -> None:
         for trans in transitions.container_transitions(container):
             source = transitions.source_path(state_def, trans)
@@ -225,6 +249,10 @@ class StateMachineDriver:
                         self._compiler,
                         self._stdlib,
                         strict_signals=strict_signals,
+                        materialize_values=materialize_values,
+                        external_calculations=getattr(
+                            builder, "external_calculations", None
+                        ),
                     ),
                     guard=trans.guard_expression,
                     effect=trans.effect_action,
@@ -239,4 +267,5 @@ class StateMachineDriver:
                     builder,
                     declaration_order,
                     strict_signals,
+                    materialize_values,
                 )

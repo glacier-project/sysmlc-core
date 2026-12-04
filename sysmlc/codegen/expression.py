@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Self
 import syside
 
 from sysmlc.errors import UnsupportedConstructError
+from sysmlc.semantics.calculations import Call, arguments
 from sysmlc.semantics.statemachine.action_calls import (
     BoundInput,
     Local,
@@ -30,6 +31,7 @@ from sysmlc.sysml.foreign_artifact.base import interpret_artifacts
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from sysmlc.semantics.calculations import Calculation
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,7 @@ class ExpressionCodeGen(ABC):
     """
 
     _language_name: ClassVar[str]
+    _conditional_template: ClassVar[str]
     _error_type: ClassVar[type[UnsupportedConstructError]] = (
         UnsupportedConstructError
     )
@@ -145,9 +148,31 @@ class ExpressionCodeGen(ABC):
         value = write.value
         if isinstance(value, Local):
             rhs = value.name
+        elif isinstance(value, syside.CalculationUsage):
+            rhs = self.render_calculation_usage(value)
         else:
             rhs = self.render_expression(value)
         return self._render_assignment_statement(name, rhs)
+
+    def render_calculation_usage(self, usage: syside.CalculationUsage) -> str:
+        """Render a calculation's value on a target that implements native calculations."""
+        raise self._error_type(
+            "ordered calculation requires native calculation support",
+            node=usage,
+        )
+
+    def _define_calculation(
+        self,
+        function: Calculation,
+        symbol: str,
+        params: dict[syside.Feature, str],
+        locals_: list[tuple[syside.Feature, str, str]],
+        result: str,
+    ) -> str:
+        """Emit a callable calculation helper for the target language."""
+        raise self._error_type(
+            "target cannot emit a native calculation helper", node=function
+        )
 
     def action_local(
         self, expr: syside.Expression, parent_precedence: int = 0
@@ -384,7 +409,7 @@ class ExpressionCodeGen(ABC):
 
         raise ValueError(f"unsupported expression node: {type(expr).__name__}")
 
-    def _emit_invocation(self, expr: syside.InvocationExpression) -> str:
+    def _emit_invocation(self, expr: Call) -> str:
         """Emit a library or external calc-def call; reject anything else.
 
         Raises:
@@ -410,9 +435,7 @@ class ExpressionCodeGen(ABC):
             node=expr,
         )
 
-    def _emit_library_invocation(
-        self, expr: syside.InvocationExpression
-    ) -> tuple[str, bool] | None:
+    def _emit_library_invocation(self, expr: Call) -> tuple[str, bool] | None:
         """Emit a library function call from ``_library_functions``.
 
         Non-operator invocations are atoms, so no precedence wrapping is
@@ -430,7 +453,7 @@ class ExpressionCodeGen(ABC):
         func = expr.function
         qn = None if func is None else func.qualified_name
         callee = None if qn is None else self._library_functions.get(str(qn))
-        if callee is None:
+        if callee is None or not isinstance(expr, syside.InvocationExpression):
             return None
         args = ", ".join(
             self._emit(argument, 0) for argument in expr.arguments.collect()
@@ -439,7 +462,7 @@ class ExpressionCodeGen(ABC):
 
     def _emit_external_calculation_invocation(
         self,
-        expr: syside.InvocationExpression,
+        expr: Call,
         *,
         external: list[ForeignArtifact],
         used_external: dict[ForeignArtifact, set[str]],
@@ -481,7 +504,7 @@ class ExpressionCodeGen(ABC):
             used_external.setdefault(artifact, set()).add(function_name)
 
             args = ", ".join(
-                self._emit(argument, 0) for argument in expr.arguments.collect()
+                self._emit(argument, 0) for argument in arguments(expr, func)
             )
             return f"{function_name}({args})"
 
