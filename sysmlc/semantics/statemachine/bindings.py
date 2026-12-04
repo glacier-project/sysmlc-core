@@ -4,7 +4,8 @@ A bound feature value asserts that a feature equals its expression's result
 at every snapshot; an initial value (``:=``) only provides the starting
 value. The compiled subset materializes each value once, at initialization,
 and maintains no equality at run time, so it admits only a narrow subset of
-bound values that cannot change: literal constants. Writing a bound
+bound values that cannot change: literal constants and scalar calculations
+whose dependencies and evaluated result have been verified by the caller. Writing a bound
 feature, writing through a bound value, or replacing a structured value
 with one that may change a field fixed with ``=`` is rejected instead of
 silently breaking the equality. This is a supported-subset policy: SysML
@@ -21,12 +22,16 @@ from typing import TYPE_CHECKING, Final
 import syside
 
 from sysmlc.errors import UnsupportedConstructError
-from sysmlc.semantics.statemachine import actions, states
+from sysmlc.semantics.statemachine import states
+from sysmlc.semantics.statemachine.action_calls import Write, action_steps
 from sysmlc.sysml.queries import (
     AttributeFeature,
     feature_value,
     feature_value_relationship,
     is_attribute_feature,
+)
+from sysmlc.sysml.queries import (
+    effective_value_relationship as effective_value_relationship,
 )
 
 if TYPE_CHECKING:
@@ -35,24 +40,6 @@ if TYPE_CHECKING:
 _SIGNS: Final[frozenset[syside.Operator]] = frozenset(
     {syside.Operator.Minus, syside.Operator.Plus}
 )
-
-
-def effective_value_relationship(
-    feature: syside.Feature,
-) -> syside.FeatureValue | None:
-    """Return the ``FeatureValue`` that applies to ``feature``, if any.
-
-    The feature's own value comes first, including one created through the
-    low-level editing API; otherwise the nearest value inherited through a
-    redefinition applies.
-    """
-    owned = feature_value_relationship(feature)
-    if owned is not None:
-        return owned
-    for membership in feature.inherited_memberships.collect():
-        if isinstance(membership, syside.FeatureValue):
-            return membership
-    return None
 
 
 def is_constant(expr: syside.Expression) -> bool:
@@ -182,9 +169,19 @@ def require_assignable_actions(
     Raises:
         UnsupportedConstructError: If an assignment in ``slot`` is rejected
             by ``require_assignable``, or if ``slot`` cannot be inspected as
-            an inline action body.
+            a finite action body.
     """
-    for action in actions.inline_actions(slot):
+    for step in action_steps(slot):
+        action = step.operation
+        if isinstance(action, Write) and isinstance(
+            action.target, syside.Feature
+        ):
+            relationship = effective_value_relationship(action.target)
+            if relationship is not None and not relationship.is_initial:
+                raise UnsupportedConstructError(
+                    f"{where} binds an output to a fixed caller value",
+                    node=action.target,
+                )
         if isinstance(action, syside.AssignmentActionUsage):
             require_assignable(action, where)
 

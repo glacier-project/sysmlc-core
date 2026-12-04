@@ -11,11 +11,20 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, ClassVar, Final
+from copy import copy
+from dataclasses import replace
+from typing import TYPE_CHECKING, ClassVar, Final, Self
 
 import syside
 
 from sysmlc.errors import UnsupportedConstructError
+from sysmlc.semantics.statemachine.action_calls import (
+    BoundInput,
+    Local,
+    Step,
+    Write,
+    resolve_local,
+)
 from sysmlc.sysml.foreign_artifact.base import interpret_artifacts
 
 if TYPE_CHECKING:
@@ -98,6 +107,8 @@ class ExpressionCodeGen(ABC):
     _library_functions: ClassVar[Mapping[str, str]] = {}
 
     def __init__(self, external: list[ForeignArtifact] | None = None) -> None:
+        self._action_step: Step | None = None
+        self._bound_inputs: tuple[syside.Expression, ...] = ()
         self._external: list[ForeignArtifact] = external or []
         self._used_external: dict[ForeignArtifact, set[str]] = {}
         self._external_symbols = interpret_artifacts(
@@ -114,6 +125,47 @@ class ExpressionCodeGen(ABC):
         generation is complete.
         """
         return self._used_external
+
+    def for_action_step(self, step: Step) -> Self:
+        """Share generator registries while binding only this call's locals."""
+        scoped = copy(self)
+        scoped._action_step = step
+        return scoped
+
+    def render_action_write(self, write: Write) -> str:
+        """Render a scalar call-frame assignment or a caller write-back."""
+        target = write.target
+        if self._action_step is not None and not isinstance(target, Local):
+            self._action_step.require_storage(target)
+        name = (
+            target.name
+            if isinstance(target, Local)
+            else self._action_write_target(target)
+        )
+        value = write.value
+        if isinstance(value, Local):
+            rhs = value.name
+        else:
+            rhs = self.render_expression(value)
+        return self._render_assignment_statement(name, rhs)
+
+    def action_local(
+        self, expr: syside.Expression, parent_precedence: int = 0
+    ) -> str | None:
+        """Resolve a local or captured result visible at the current action step."""
+        step = self._action_step
+        local = resolve_local(step, expr)
+        if isinstance(local, BoundInput):
+            assert step is not None
+            if local.value in self._bound_inputs:
+                raise self._error_type("cyclic action input binding", node=expr)
+            caller = self.for_action_step(replace(step, scope=local.scope))
+            caller._bound_inputs = (*self._bound_inputs, local.value)
+            return caller._emit(local.value, parent_precedence)
+        return None if local is None else local.name
+
+    def _action_write_target(self, feature: syside.Feature) -> str:
+        return self._assignment_base_name(feature)
 
     def render_expression(self, expr: syside.Expression) -> str:
         """Translate ``expr`` to source code.
@@ -174,7 +226,10 @@ class ExpressionCodeGen(ABC):
         if target is None or target.name is None:
             raise ValueError("AssignmentActionUsage has no resolved target")
         segments: list[str] = []
-        for feature in _target_base_features(assign.target_argument):
+        base = _target_base_features(assign.target_argument)
+        if self._action_step is not None:
+            self._action_step.require_storage(base[0] if base else target)
+        for feature in base:
             if feature.name is None:
                 raise ValueError(
                     "assignment target base has an unnamed feature"
@@ -301,6 +356,14 @@ class ExpressionCodeGen(ABC):
                 support, or if any called handler raises.
         """
         logger.debug("dispatching %s", type(expr).__name__)
+
+        if isinstance(expr, syside.FeatureChainExpression) or (
+            self._action_step is not None
+            and isinstance(expr, syside.FeatureReferenceExpression)
+        ):
+            local = self.action_local(expr, parent_precedence)
+            if local is not None:
+                return local
 
         if isinstance(expr, syside.LiteralBoolean):
             return self._emit_literal_boolean(expr)

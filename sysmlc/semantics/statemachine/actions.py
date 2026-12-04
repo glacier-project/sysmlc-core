@@ -57,21 +57,30 @@ def inline_actions(
         for candidate in action.nested_actions.collect()
         if isinstance(candidate, syside.ActionUsage)
     ]
-    return _ordered_actions(action, statements)
+    return ordered_actions(action, statements)
 
 
-def _ordered_actions(
-    action: syside.ActionUsage,
+def ordered_actions(
+    action: syside.ActionUsage | syside.ActionDefinition,
     statements: list[syside.ActionUsage],
 ) -> list[syside.ActionUsage]:
     """Follow one complete succession chain, or retain declaration order."""
-    for transition in action.nested_transitions.collect():
+    transitions = (
+        action.owned_transitions
+        if isinstance(action, syside.ActionDefinition)
+        else action.nested_transitions
+    )
+    for transition in transitions.collect():
         raise UnsupportedConstructError(
             "conditional action successions are unsupported; "
             "only an unconditional linear sequence is supported.",
             node=transition,
         )
-    connections = action.nested_connections.collect()
+    connections = (
+        action.owned_connections
+        if isinstance(action, syside.ActionDefinition)
+        else action.nested_connections
+    ).collect()
     for connection in connections:
         if isinstance(connection, syside.SuccessionFlowUsage):
             raise UnsupportedConstructError(
