@@ -15,6 +15,16 @@ logger = logging.getLogger(__name__)
 type AttributeFeature = syside.AttributeUsage | syside.ReferenceUsage
 
 
+def in_scope(element: syside.Element, scope: syside.Element | None) -> bool:
+    """Whether the use site belongs to the activation that owns a declaration."""
+    owner = element.owner
+    while owner is not None:
+        if owner == scope:
+            return True
+        owner = owner.owner
+    return False
+
+
 def is_attribute_feature(
     feature: syside.Feature,
 ) -> TypeGuard[AttributeFeature]:
@@ -234,6 +244,24 @@ def feature_value_relationship(
 ) -> syside.FeatureValue | None:
     """Return the ``FeatureValue`` owned by ``feature``, if any."""
     return feature.feature_value
+
+
+def effective_value_relationship(
+    feature: syside.Feature,
+) -> syside.FeatureValue | None:
+    """Return the ``FeatureValue`` that applies to ``feature``, if any.
+
+    The feature's own value comes first, including one created through the
+    low-level editing API; otherwise the nearest value inherited through a
+    redefinition applies.
+    """
+    owned = feature_value_relationship(feature)
+    if owned is not None:
+        return owned
+    for membership in feature.inherited_memberships.collect():
+        if isinstance(membership, syside.FeatureValue):
+            return membership
+    return None
 
 
 def feature_value(

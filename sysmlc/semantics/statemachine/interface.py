@@ -5,8 +5,8 @@ lightweight ``TargetBuilder`` that records only which signal names the machine
 *accepts* (via SIGNAL triggers) and which it *sends* (via ``send`` actions in
 entry/do/exit slots and transition effects).  No artifact is rendered, so
 models that a full backend would reject can still yield their interface if
-their action slots can be inspected as inline bodies. Referenced or typed
-action slots are rejected because their sends cannot be collected this way.
+their action slots can be expanded into finite statements. Referenced and
+typed performances contribute the signals of their executed bodies.
 Explicit sequencing outside the supported linear subset is also rejected.
 """
 
@@ -20,7 +20,7 @@ import syside
 
 from sysmlc.codegen.python import payload_signature
 from sysmlc.codegen.structured import constructed_payload_definition
-from sysmlc.semantics.statemachine import actions
+from sysmlc.semantics.statemachine.action_calls import executable_actions
 from sysmlc.semantics.statemachine.driver import StateMachineDriver
 from sysmlc.semantics.statemachine.facts import (
     AttributeBinding,
@@ -60,7 +60,7 @@ class SignalInterfaceCollector:
     Used to learn what a peer machine accepts/sends before the real
     build; it renders nothing, so models that a backend's own builder
     would reject still yield their interface when their action slots are
-    inline. Referenced or typed action slots and unsupported sequencing raise
+    finite. Unsupported call structures and sequencing raise
     UnsupportedConstructError.
     """
 
@@ -107,7 +107,7 @@ class SignalInterfaceCollector:
         )
 
     def _scan(self, slot: syside.ActionUsage | None) -> None:
-        for action in actions.inline_actions(slot):
+        for action in executable_actions(slot):
             if isinstance(action, syside.SendActionUsage):
                 event_name, _pairs = payload_signature(action)
                 definition = constructed_payload_definition(action)
@@ -132,9 +132,8 @@ def machine_interface(
     providing a typed catalog also enables this validation.
 
     Raises:
-        UnsupportedConstructError: If an action slot references another action
-            or uses unsupported sequencing, so its signal interface cannot be
-            collected from a supported inline body.
+        UnsupportedConstructError: If an action slot cannot be expanded into
+            finite statements with supported sequencing.
     """
     result = StateMachineDriver(model).run(
         state_def_qn,

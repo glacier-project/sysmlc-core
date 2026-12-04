@@ -271,23 +271,23 @@ def test_underscore_signal_names_do_not_alias_synthetic_channels(
     )
 
 
-def test_catalog_keeps_referenced_action_slot_rejection(tmp_path: Path) -> None:
+def test_catalog_collects_sends_from_referenced_action_slot(
+    tmp_path: Path,
+) -> None:
     model = _load_inline_model(
         tmp_path,
         """package Referenced {
         item def Event;
-        action def Work;
         state def Machine {
+            port p;
+            action helper { send new Event() to p; }
             entry; then idle;
-            state idle { entry action : Work; }
-            transition first idle accept Event then idle;
+            state idle { entry helper; }
         }
     }""",
     )
-    with pytest.raises(
-        UnsupportedConstructError, match="references another action"
-    ):
-        SignalCatalog(model, ["Referenced::Machine"])
+    catalog = SignalCatalog(model, ["Referenced::Machine"])
+    assert catalog.resolve_external("Referenced::Event") == "Event"
 
 
 @pytest.mark.parametrize("missing_parameter", [False, True])
