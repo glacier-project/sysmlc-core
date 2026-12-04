@@ -107,7 +107,9 @@ class CompositeValue:
 
 # A neutral attribute value: a scalar expression node, an SI number, a
 # structured value, or None (left unseeded).
-type AttributeValue = syside.Expression | float | CompositeValue | None
+type AttributeValue = (
+    syside.Expression | int | float | str | CompositeValue | None
+)
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,7 @@ class AttributeBinding:
     type_definition: syside.Definition | None = None
     feature: syside.AttributeUsage | syside.ItemUsage | None = None
     source_feature: syside.Feature | None = None
+    initialize_on_activation: bool = False
 
 
 @dataclass(frozen=True)

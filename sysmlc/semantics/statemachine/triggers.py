@@ -5,6 +5,7 @@ import math
 import syside
 
 from sysmlc.errors import UnsupportedConstructError
+from sysmlc.semantics import calculations
 from sysmlc.semantics.statemachine.facts import (
     AfterTrigger,
     AtTrigger,
@@ -57,6 +58,8 @@ def classify(
     stdlib: syside.Stdlib,
     *,
     strict_signals: bool = False,
+    materialize_values: bool = True,
+    external_calculations: frozenset[str] | None = None,
 ) -> Trigger | None:
     """Classify a transition's accepter into a neutral ``Trigger``, or None.
 
@@ -137,30 +140,36 @@ def classify(
                 if not typing.is_implied and typing.general is not None
             ),
         )
-    if invocation.kind is syside.TriggerKind.After:
-        duration = invocation.arguments.collect()[0]
-        if isinstance(
-            duration,
-            (
-                syside.FeatureReferenceExpression,
-                syside.FeatureChainExpression,
-            ),
-        ):
-            return AfterTrigger(duration=duration)
-        return AfterTrigger(
-            duration=_duration_seconds(duration, compiler, stdlib)
+    if invocation.kind in (syside.TriggerKind.After, syside.TriggerKind.At):
+        value = invocation.arguments.collect()[0]
+        runtime = (
+            not materialize_values
+            or isinstance(
+                value,
+                (
+                    syside.FeatureReferenceExpression,
+                    syside.FeatureChainExpression,
+                ),
+            )
+            or (
+                external_calculations is not None
+                and not calculations.is_static(
+                    calculations.dependencies(value, external_calculations),
+                    external_calculations,
+                )
+            )
         )
-    if invocation.kind is syside.TriggerKind.At:
-        instant = invocation.arguments.collect()[0]
-        if isinstance(
-            instant,
-            (
-                syside.FeatureReferenceExpression,
-                syside.FeatureChainExpression,
-            ),
-        ):
-            return AtTrigger(instant=instant)
-        return AtTrigger(instant=_finite_seconds(instant, compiler, stdlib))
+        if invocation.kind is syside.TriggerKind.After:
+            return AfterTrigger(
+                duration=value
+                if runtime
+                else _duration_seconds(value, compiler, stdlib)
+            )
+        return AtTrigger(
+            instant=value
+            if runtime
+            else _finite_seconds(value, compiler, stdlib)
+        )
     return WhenTrigger(condition=_change_condition(invocation))
 
 

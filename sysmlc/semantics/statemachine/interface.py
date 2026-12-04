@@ -139,6 +139,7 @@ def machine_interface(
         state_def_qn,
         SignalInterfaceCollector(catalog),
         strict_signals=strict_signals or catalog is not None,
+        materialize_values=False,
     )
     assert isinstance(result, MachineInterface)
     return result

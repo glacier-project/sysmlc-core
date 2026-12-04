@@ -22,6 +22,7 @@ from sysmlc.sysml.queries import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
+    from sysmlc.semantics.calculations import Calculation
     from sysmlc.sysml.foreign_artifact.base import ForeignArtifact
 
 _BINARY_OPERATORS: Final[dict[syside.Operator, tuple[str, int]]] = {
@@ -352,6 +353,7 @@ class PythonCodeGen(ExpressionCodeGen):
     """
 
     _language_name: ClassVar[str] = "Python"
+    _conditional_template: ClassVar[str] = "({yes} if {condition} else {no})"
     _error_type: ClassVar[type[UnsupportedConstructError]] = PythonCodeGenError
     _binary_operators: ClassVar[Mapping[syside.Operator, tuple[str, int]]] = (
         _BINARY_OPERATORS
@@ -407,7 +409,7 @@ class PythonCodeGen(ExpressionCodeGen):
                 str(value.definition.qualified_name), value.type_name
             )
             return f"{symbol}({fields})"
-        if isinstance(value, float):
+        if isinstance(value, (float, int, str)):
             return repr(value)
         return self.render_expression(value)
 
@@ -441,6 +443,24 @@ class PythonCodeGen(ExpressionCodeGen):
             if rendered is not None:
                 arguments.append(f"{name}={rendered}")
         return ", ".join(arguments)
+
+    @override
+    def _define_calculation(
+        self,
+        function: Calculation,
+        symbol: str,
+        params: dict[syside.Feature, str],
+        locals_: list[tuple[syside.Feature, str, str]],
+        result: str,
+    ) -> str:
+        """Emit a Python function with lexical parameters."""
+        return "\n".join(
+            [
+                f"def {symbol}({', '.join(params.values())}):",
+                *(f"    {name} = {value}" for _, name, value in locals_),
+                f"    return {result}",
+            ]
+        )
 
     @override
     def _render_assignment_statement(self, target: str, value: str) -> str:

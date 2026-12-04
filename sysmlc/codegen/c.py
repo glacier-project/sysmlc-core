@@ -91,6 +91,10 @@ def _is_string(expr: syside.Expression) -> bool:
         feature = expr.target_feature
     elif isinstance(expr, syside.FeatureReferenceExpression):
         feature = expr.referent
+    elif isinstance(expr, syside.InvocationExpression) and isinstance(
+        expr.function, syside.CalculationDefinition
+    ):
+        feature = expr.function.result
     else:
         return False
     if feature is None:
@@ -129,6 +133,7 @@ class CCodeGen(ExpressionCodeGen):
     """
 
     _language_name: ClassVar[str] = "C"
+    _conditional_template: ClassVar[str] = "({condition} ? {yes} : {no})"
     _error_type: ClassVar[type[UnsupportedConstructError]] = CCodeGenError
     _binary_operators: ClassVar[Mapping[syside.Operator, tuple[str, int]]] = (
         _BINARY_OPERATORS
@@ -198,7 +203,11 @@ class CCodeGen(ExpressionCodeGen):
     def _scalar(self, value: AttributeValue) -> str | None:
         if value is None:
             return None
-        if isinstance(value, float):
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, str):
+            return c_string(value)
+        if isinstance(value, (float, int)):
             return repr(value)
         assert not isinstance(value, CompositeValue)
         return self.render_expression(value)

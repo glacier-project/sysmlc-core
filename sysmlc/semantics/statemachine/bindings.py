@@ -59,6 +59,7 @@ def require_supported_value(
     attr: AttributeFeature | syside.ItemUsage,
     *,
     structured: bool = False,
+    constant_calculation: bool = False,
 ) -> None:
     """Reject a bound value of ``attr`` outside the admitted constant subset.
 
@@ -66,6 +67,8 @@ def require_supported_value(
 
     Args:
         attr: The attribute or item whose value is about to be bound.
+        constant_calculation: Whether the active backend proved and evaluated
+            the complete scalar calculation without runtime dependencies.
         structured: Whether ``attr`` is materialized from its fields, so its
             own value expression is never rendered.
 
@@ -93,7 +96,7 @@ def require_supported_value(
             node=attr,
         )
     value = relationship.value
-    if value is None or not is_constant(value):
+    if value is None or not (constant_calculation or is_constant(value)):
         raise UnsupportedConstructError(
             f"attribute {attr.name!r} is bound with {kind} to an expression "
             "that is not a literal constant; a bound value is an equality "

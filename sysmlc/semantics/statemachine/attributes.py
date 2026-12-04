@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Final
 
 import syside
 
 from sysmlc.errors import UnsupportedConstructError
+from sysmlc.semantics import calculations
 from sysmlc.semantics.statemachine import bindings, states, triggers
 from sysmlc.semantics.statemachine.facts import (
     AttributeDirection,
@@ -113,8 +115,40 @@ def scope_attributes(
     ]
 
 
+def _initialization_order(
+    features: list[syside.AttributeUsage | syside.ItemUsage],
+    external: frozenset[str],
+    activated: set[syside.Element],
+) -> list[syside.AttributeUsage | syside.ItemUsage]:
+    """Order per-activation initializers by the storage they actually read."""
+    reads = {
+        feature: set(calculations.dependencies(value, external))
+        if (value := feature_value(feature)) is not None
+        else set()
+        for feature in features
+    }
+    if not any(
+        calculations.needs_activation(deps, activated)
+        for deps in reads.values()
+    ):
+        return features
+    graph = TopologicalSorter[syside.AttributeUsage | syside.ItemUsage]()
+    for feature, deps in reads.items():
+        graph.add(feature, *(p for p in features if p in deps))
+    try:
+        return list(graph.static_order())
+    except CycleError as error:
+        raise UnsupportedConstructError(
+            "cyclic attribute initialization in calculation inputs",
+            node=error.args[1][0],
+        ) from error
+
+
 def iter_scope_attributes(
     container: syside.StateDefinition | syside.StateUsage,
+    *,
+    external_calculations: frozenset[str] | None = None,
+    activated: set[syside.Element] | None = None,
 ) -> Iterator[
     tuple[
         syside.StateDefinition | syside.StateUsage,
@@ -126,16 +160,27 @@ def iter_scope_attributes(
     Walks ``container`` and every substate; each yielded ``scope`` is the state
     container that directly declares the attribute.
     """
-    for attr in scope_attributes(container):
+    declarations = scope_attributes(container)
+    if external_calculations is not None:
+        declarations = _initialization_order(
+            declarations, external_calculations, activated or set()
+        )
+    for attr in declarations:
         yield container, attr
     for substate in states.substates(container):
-        yield from iter_scope_attributes(substate)
+        yield from iter_scope_attributes(
+            substate,
+            external_calculations=external_calculations,
+            activated=activated,
+        )
 
 
 def bind_value(
     attr: AttributeFeature | syside.ItemUsage,
     compiler: syside.Compiler,
     stdlib: syside.Stdlib,
+    *,
+    external_calculations: frozenset[str] | None = None,
 ) -> AttributeValue:
     """Build an attribute's neutral runtime value.
 
@@ -162,15 +207,52 @@ def bind_value(
         return feature_value(attr)
     nested = nested_attributes(attr)
     quantity = bool(nested) and is_scalar_quantity(attr)
-    bindings.require_supported_value(
-        attr, structured=bool(nested) and not quantity
+    expr = feature_value(attr)
+    reads = (
+        tuple(calculations.dependencies(expr, external_calculations))
+        if (
+            expr is not None
+            and external_calculations is not None
+            and (not nested or quantity)
+        )
+        else ()
     )
+    is_static = external_calculations is not None and calculations.is_static(
+        reads, external_calculations
+    )
+    is_static_calculation = is_static and any(
+        isinstance(r, syside.CalculationDefinition | syside.CalculationUsage)
+        for r in reads
+    )
+    folded_value = None
+    if is_static_calculation and expr is not None:
+        value, report = compiler.evaluate(
+            expr, stdlib=stdlib, experimental_quantities=True
+        )
+        if (
+            isinstance(value, (int, float, str))
+            and not report.fatal
+            and not any(
+                d.severity == syside.DiagnosticSeverity.Error
+                for d in report.diagnostics
+            )
+        ):
+            folded_value = value
+    bindings.require_supported_value(
+        attr,
+        structured=bool(nested) and not quantity,
+        constant_calculation=folded_value is not None,
+    )
+    if folded_value is not None:
+        return float(folded_value) if quantity else folded_value
     if not nested:
         return feature_value(attr)
     if quantity:
         expr = feature_value(attr)
         if expr is None:
             return None
+        if reads and not is_static:
+            return expr
         number = triggers.evaluate_to_number(expr, compiler, stdlib)
         if number is None:
             raise UnsupportedConstructError(
@@ -181,7 +263,9 @@ def bind_value(
     fields: list[tuple[str, AttributeValue]] = []
     for field in nested:
         assert field.name is not None
-        value = bind_value(field, compiler, stdlib)
+        value = bind_value(
+            field, compiler, stdlib, external_calculations=external_calculations
+        )
         if value is None:
             raise UnsupportedConstructError(
                 f"composite attribute field {field.name!r} has no value to "
