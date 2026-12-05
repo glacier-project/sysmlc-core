@@ -31,15 +31,22 @@ def state_path(state_def: syside.StateDefinition, state: syside.Feature) -> str:
 
 def state_kind(
     container: syside.StateDefinition | syside.StateUsage,
+    children: list[syside.StateUsage] | None = None,
 ) -> StateKind:
     """Classify a state container as COMPOSITE, PARALLEL, or LEAF.
 
     Never returns FINAL: final (``done``) states are synthesized by a backend,
     not read from the source.
+
+    Args:
+        container: State definition or usage to classify.
+        children: Immediate substates in declaration order, if already read.
     """
     if container.is_parallel:
         return StateKind.PARALLEL
-    if substates(container):
+    if children is None:
+        children = substates(container)
+    if children:
         return StateKind.COMPOSITE
     return StateKind.LEAF
 
@@ -49,17 +56,15 @@ def is_done_target(feature_target: syside.Feature) -> bool:
     return str(feature_target.qualified_name) == "States::StateAction::done"
 
 
-def _is_initial_source(
-    container: syside.StateDefinition | syside.StateUsage,
+def is_initial_source(
+    entry: syside.ActionUsage | None,
     source: syside.Feature | None,
 ) -> bool:
-    """Whether ``source`` is a supported initial-selection source."""
-    entry = container.entry_action
-    if entry is not None and source == entry:
-        return True
-    if source is None:
-        return False
-    return str(source.qualified_name) == "States::StateAction::start"
+    """Whether a route starts at the entry action or the standard start."""
+    return source is not None and (
+        source == entry
+        or str(source.qualified_name) == "States::StateAction::start"
+    )
 
 
 def _target_state(
@@ -103,7 +108,7 @@ def declared_initial(
         owner = feature.owning_type
         if not isinstance(owner, (syside.StateUsage, syside.StateDefinition)):
             continue
-        if not _is_initial_source(owner, source):
+        if not is_initial_source(owner.entry_action, source):
             continue
         target = (
             _target_state(feature)
@@ -133,6 +138,7 @@ def resolve_initial(
     container: syside.StateDefinition | syside.StateUsage,
     *,
     default_first_substate: bool = False,
+    children: list[syside.StateUsage] | None = None,
 ) -> syside.StateUsage:
     """Select a declared initial state or an opted-in nested default.
 
@@ -140,6 +146,7 @@ def resolve_initial(
         container: State whose initial substate is required.
         default_first_substate: Use the first declared child of a sequential
             state usage when no initial route is modeled.
+        children: Immediate substates in declaration order, if already read.
 
     Raises:
         UnsupportedConstructError: If an explicit route cannot be lowered.
@@ -154,7 +161,8 @@ def resolve_initial(
     if target is not None:
         return target
     if allow_fallback:
-        children = substates(container)
+        if children is None:
+            children = substates(container)
         if children:
             return children[0]
     raise ValueError(f"No initial state for {container.qualified_name}")
