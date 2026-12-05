@@ -204,13 +204,15 @@ class StateMachineDriver:
         builder: TargetBuilder,
         require_initial: bool,
     ) -> None:
-        kind = states.state_kind(container)
+        children = states.substates(container)
+        kind = states.state_kind(container, children)
         initial = None
         if kind is StateKind.COMPOSITE:
             target = (
                 states.resolve_initial(
                     container,
                     default_first_substate=self._default_first_substate,
+                    children=children,
                 )
                 if require_initial or parent is None
                 else states.declared_initial(container)
@@ -237,7 +239,7 @@ class StateMachineDriver:
                 source_name=container.name,
             )
         )
-        for substate in states.substates(container):
+        for substate in children:
             self._walk_states(
                 state_def,
                 substate,
@@ -282,7 +284,7 @@ class StateMachineDriver:
                 )
             )
         for substate in states.substates(container):
-            if states.substates(substate):
+            if not substate.nested_states.empty():
                 self._walk_transitions(
                     state_def,
                     substate,
