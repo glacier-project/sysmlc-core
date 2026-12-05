@@ -73,39 +73,88 @@ def _target_state(
     return None
 
 
-def _declared_initial_target(
+def declared_initial(
     container: syside.StateDefinition | syside.StateUsage,
+    *,
+    check_all_routes: bool = False,
 ) -> syside.StateUsage | None:
-    """Return the initial target declared directly by ``container``."""
-    for feature in container.owned_features.collect():
-        if not isinstance(feature, syside.SuccessionAsUsage):
+    """Find a direct initial target, checking effective routes for fallback.
+
+    Args:
+        container: State whose initial substate is required.
+        check_all_routes: Reject inherited, conditional or competing initial
+            routes before choosing a first-child default.
+
+    Raises:
+        UnsupportedConstructError: If an explicit target is not a direct
+            substate or a checked route cannot be lowered.
+    """
+    initial = None
+    features = (
+        container.features if check_all_routes else container.owned_features
+    )
+    for feature in features.collect():
+        if isinstance(feature, syside.SuccessionAsUsage):
+            source = feature.source_feature
+        elif check_all_routes and isinstance(feature, syside.TransitionUsage):
+            source = feature.source
+        else:
             continue
-        if not _is_initial_source(container, feature.source_feature):
+        owner = feature.owning_type
+        if not isinstance(owner, (syside.StateUsage, syside.StateDefinition)):
             continue
-        target = _target_state(feature)
-        if target is not None:
+        if not _is_initial_source(owner, source):
+            continue
+        target = (
+            _target_state(feature)
+            if owner == container
+            and isinstance(feature, syside.SuccessionAsUsage)
+            else None
+        )
+        if target is None or (initial is not None and target != initial):
+            if check_all_routes:
+                raise UnsupportedConstructError(
+                    "Unsupported explicit initial route", node=feature
+                )
+            continue
+        if target.owner != container:
+            raise UnsupportedConstructError(
+                f"Initial target {target.qualified_name} is not a direct "
+                f"substate of {container.qualified_name}. Only direct "
+                "initial substates are supported."
+            )
+        if not check_all_routes:
             return target
-    return None
+        initial = target
+    return initial
 
 
 def resolve_initial(
     container: syside.StateDefinition | syside.StateUsage,
+    *,
+    default_first_substate: bool = False,
 ) -> syside.StateUsage:
-    """Resolve the initial substate selected by a container.
+    """Select a declared initial state or an opted-in nested default.
+
+    Args:
+        container: State whose initial substate is required.
+        default_first_substate: Use the first declared child of a sequential
+            state usage when no initial route is modeled.
 
     Raises:
-        ValueError: If no initial state is declared.
+        UnsupportedConstructError: If an explicit route cannot be lowered.
+        ValueError: If no initial state can be selected.
     """
-    initial_target = _declared_initial_target(container)
-
-    if initial_target:
-        if getattr(initial_target, "owner", None) != container:
-            raise UnsupportedConstructError(
-                "Initial target "
-                f"{initial_target.qualified_name} is not a direct substate "
-                f"of {container.qualified_name}. Only direct initial "
-                "substates are supported."
-            )
-        return initial_target
-
+    allow_fallback = (
+        default_first_substate
+        and isinstance(container, syside.StateUsage)
+        and not container.is_parallel
+    )
+    target = declared_initial(container, check_all_routes=allow_fallback)
+    if target is not None:
+        return target
+    if allow_fallback:
+        children = substates(container)
+        if children:
+            return children[0]
     raise ValueError(f"No initial state for {container.qualified_name}")
