@@ -38,13 +38,18 @@ class StateMachineDriver:
     admitted (see ``bindings``) before the facts carrying them are pushed.
     """
 
-    def __init__(self, model: syside.Model) -> None:
+    def __init__(
+        self, model: syside.Model, *, default_first_substate: bool = False
+    ) -> None:
         """Initialize the driver.
 
         Args:
             model: The loaded syside model containing the state definition.
+            default_first_substate: Select the first child of a nested
+                sequential state with no initial route.
         """
         self._model = model
+        self._default_first_substate = default_first_substate
         self._compiler = syside.Compiler()
         self._stdlib = syside.Stdlib(model.index)
 
@@ -62,7 +67,8 @@ class StateMachineDriver:
             state_def_qn: Qualified name of the SysML ``state def`` to walk.
             builder: The backend collaborator that assembles the artifact.
             materialize_values: Bind attributes and evaluate timer constants. Signal and
-                state-path collectors only need the structure of the machine.
+                state-path collectors only need the structure of the machine and
+                can observe nested states without an initial route.
             strict_signals: Reject unresolved, untyped or value-bound signal
                 accepts instead of using legacy classification.
 
@@ -83,7 +89,14 @@ class StateMachineDriver:
             self._bind_attributes(state_def, builder)
         self._bind_constraints(state_def, builder)
         assert state_def.name is not None
-        self._walk_states(state_def, state_def, state_def.name, None, builder)
+        self._walk_states(
+            state_def,
+            state_def,
+            state_def.name,
+            None,
+            builder,
+            materialize_values,
+        )
         self._walk_transitions(
             state_def,
             state_def,
@@ -189,13 +202,21 @@ class StateMachineDriver:
         name: str,
         parent: str | None,
         builder: TargetBuilder,
+        require_initial: bool,
     ) -> None:
         kind = states.state_kind(container)
-        initial = (
-            states.state_path(state_def, states.resolve_initial(container))
-            if kind is StateKind.COMPOSITE
-            else None
-        )
+        initial = None
+        if kind is StateKind.COMPOSITE:
+            target = (
+                states.resolve_initial(
+                    container,
+                    default_first_substate=self._default_first_substate,
+                )
+                if require_initial or parent is None
+                else states.declared_initial(container)
+            )
+            if target is not None:
+                initial = states.state_path(state_def, target)
         for phase, slot in (
             ("entry", container.entry_action),
             ("do", container.do_action),
@@ -223,6 +244,7 @@ class StateMachineDriver:
                 states.state_path(state_def, substate),
                 name,
                 builder,
+                require_initial,
             )
 
     def _walk_transitions(
